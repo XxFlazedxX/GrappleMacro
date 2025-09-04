@@ -1,0 +1,107 @@
+-- FLZ_RopeControl — Ultra-fast Pull (other player to you), Throw only sets rope length
+-- Only the TARGET is forced (you don't get moved)
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService        = game:GetService("RunService")
+
+local EVT = ReplicatedStorage:FindFirstChild("FLZ_RopeControl") or Instance.new("RemoteEvent")
+EVT.Name = "FLZ_RopeControl"
+EVT.Parent = ReplicatedStorage
+
+-- track per-player pull state to clean up
+local pulls = {} -- player -> { align, att, conn }
+
+local function findOtherHRP(player)
+    local char = player.Character
+    if not char then return nil end
+    for _, d in ipairs(workspace:GetDescendants()) do
+        if d.ClassName == "RopeConstraint" then
+            local a0, a1 = d.Attachment0, d.Attachment1
+            local function mine(att) return att and att:IsDescendantOf(char) end
+            local other = mine(a0) and a1 or (mine(a1) and a0 or nil)
+            if other and other.Parent then
+                local part = other.Parent:IsA("Attachment") and other.Parent.Parent or other.Parent
+                if part and part:IsA("BasePart") then
+                    local model = part.Parent
+                    local hrp  = model and model:FindFirstChild("HumanoidRootPart")
+                    local hum  = model and model:FindFirstChildOfClass("Humanoid")
+                    if hrp and hum then return hrp end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function cleanup(player)
+    local s = pulls[player]
+    if not s then return end
+    if s.conn then s.conn:Disconnect() end
+    if s.align then s.align:Destroy() end
+    if s.att then s.att:Destroy() end
+    pulls[player] = nil
+end
+
+-- ULTRA settings (crank these)
+local MAX_FORCE        = 1e12   -- huge force
+local MAX_VELOCITY     = 2000   -- very high speed cap
+local RESPONSIVENESS   = 1000   -- ultra snappy
+
+local function startPullUltra(player, sourceHRP: BasePart)
+    cleanup(player)
+    if not sourceHRP or not sourceHRP.Parent then return end
+
+    local targetHRP = findOtherHRP(player)
+    if not targetHRP then return end
+
+    -- Only attach to TARGET so local player stays still
+    local att = Instance.new("Attachment")
+    att.Name = "FLZ_Pull_Att"
+    att.Parent = targetHRP
+
+    local align = Instance.new("AlignPosition")
+    align.Attachment0 = att
+    align.Mode = Enum.PositionAlignmentMode.OneAttachment
+    align.RigidityEnabled = false
+    align.ApplyAtCenterOfMass = true
+    align.MaxForce = MAX_FORCE
+    align.MaxVelocity = MAX_VELOCITY
+    align.Responsiveness = RESPONSIVENESS
+    align.Parent = targetHRP
+
+    -- keep goal at your HRP so they fly into you
+    local conn = RunService.Heartbeat:Connect(function()
+        if sourceHRP.Parent and targetHRP.Parent then
+            align.Position = sourceHRP.Position
+        end
+    end)
+
+    pulls[player] = { align = align, att = att, conn = conn }
+end
+
+local function setRopeLengthServer(player, len)
+    len = math.clamp(tonumber(len) or 40000, 0.5, 1e6)
+    local char = player.Character
+    if not char then return end
+    for _, d in ipairs(workspace:GetDescendants()) do
+        if d.ClassName == "RopeConstraint" then
+            local a0, a1 = d.Attachment0, d.Attachment1
+            local function mine(att) return att and att:IsDescendantOf(char) end
+            if mine(a0) or mine(a1) then
+                pcall(function() d.Length = len end)
+            end
+        end
+    end
+end
+
+EVT.OnServerEvent:Connect(function(player, action, arg1)
+    if action == "startPullUltra" then
+        if typeof(arg1) == "Instance" then startPullUltra(player, arg1) end
+    elseif action == "stopPull" then
+        cleanup(player)
+    elseif action == "setLength" then
+        setRopeLengthServer(player, arg1)
+    end
+end)
+
+game.Players.PlayerRemoving:Connect(function(plr) cleanup(plr) end)
